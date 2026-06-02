@@ -184,7 +184,7 @@ const CFG = {
     [0.022, 0.037],   // rarity 2 — medium
     [0.030, 0.052],   // rarity 3 — hard
   ],
-  sweetLo: 0.35, sweetHi: 0.65,
+  sweetLo: 0.40, sweetHi: 0.60,
 };
 
 // ---- Levels ---------------------------------------------------
@@ -553,13 +553,25 @@ function maybeStartEncounter(near){
 function inSweet(v){ return v >= CFG.sweetLo && v <= CFG.sweetHi; }
 
 function resolveThrow(){
-  const aimQ = 1 - Math.min(1, Math.abs(state.reticle));
+  const aimQ = 1 - Math.min(1, Math.abs(state.reticle)); // 0..1, centered = 1
   const r1ok = inSweet(state.ring);
   const r2ok = inSweet(state.ring2);
-  const ringQ = r1ok && r2ok ? 1.0 : (r1ok || r2ok ? 0.35 : 0.0);
-  const rarityPenalty = 1 - (state.target.species.rarity - 1) * 0.18;
-  const chance = aimQ * 0.4 + ringQ * 0.6;
-  const success = (chance * rarityPenalty) > 0.42;
+  const sp = state.target.species;
+
+  // Skill-gated: you must sync BOTH rings. Mistime them and it escapes.
+  let success;
+  if (r1ok && r2ok){
+    // both rings green — catch. Rarer creatures can still wriggle free,
+    // and good aim (centered reticle) reduces that escape chance.
+    const escape = (sp.rarity - 1) * 0.22 * (1 - aimQ * 0.5);
+    success = Math.random() > escape;
+  } else if (r1ok || r2ok){
+    // only one ring landed — slim chance, mostly a miss
+    success = Math.random() < 0.12;
+  } else {
+    // mistimed both — always escapes
+    success = false;
+  }
   state.flick = false;
 
   if (success){
