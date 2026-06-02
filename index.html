@@ -27,7 +27,7 @@
   html, body {
     width: 600px; height: 600px;
     overflow: hidden;
-    background: #000;            /* transparent on-glass */
+    background: #000;
     color: var(--cyan);
     font-family: 'Share Tech Mono', monospace;
     -webkit-font-smoothing: antialiased;
@@ -35,7 +35,6 @@
   #stage { position: relative; width: 600px; height: 600px; }
   canvas { position: absolute; inset: 0; }
 
-  /* --- Shared HUD chrome --- */
   .h1 { font-family: 'Bebas Neue', sans-serif; letter-spacing: 3px; line-height: 1; }
   .screen {
     position: absolute; inset: 0;
@@ -45,11 +44,10 @@
   }
   .screen.active { display: flex; }
 
-  /* --- Focusable menu items (arrow + Enter navigation) --- */
   .focusable {
     transition: all 140ms ease;
     border: 2px solid transparent;
-    min-height: 88px;                 /* MRBD minimum tap target */
+    min-height: 88px;
     min-width: 320px;
     display: flex; align-items: center; justify-content: center;
     font-family: 'Bebas Neue', sans-serif;
@@ -69,18 +67,42 @@
 
   .title { font-size: 92px; color: var(--lime);
            text-shadow: 0 0 24px rgba(91,255,107,0.5); }
-  .subtitle { font-size: 20px; color: var(--dim); margin-bottom: 30px;
+  .subtitle { font-size: 20px; color: var(--dim); margin-bottom: 12px;
               letter-spacing: 2px; }
   .body { font-size: 20px; line-height: 1.5; color: var(--cyan); max-width: 460px; }
   .body b { color: var(--amber); }
   .hint { position: absolute; bottom: 22px; font-size: 16px; color: var(--dim);
           letter-spacing: 1px; }
 
-  /* sensor status chips (handy when debugging on-glass) */
   #sensors { position: absolute; top: 14px; right: 16px; font-size: 14px;
              text-align: right; color: var(--dim); }
   #sensors .ok { color: var(--lime); }
   #sensors .no { color: #ff5b5b; }
+
+  /* home stats panel */
+  #home-stats {
+    width: 340px; margin-bottom: 16px;
+    background: rgba(0,229,255,0.05);
+    border: 1px solid rgba(0,229,255,0.15);
+    border-radius: 12px; padding: 12px 16px;
+    font-size: 14px; color: var(--dim);
+    line-height: 1.8;
+  }
+  #home-stats .lvl-line {
+    font-family: 'Bebas Neue', sans-serif;
+    font-size: 20px; letter-spacing: 2px;
+    color: var(--amber); margin-bottom: 4px;
+  }
+  #home-stats .xp-bar-bg {
+    width: 100%; height: 6px; background: rgba(255,255,255,0.1);
+    border-radius: 3px; margin-bottom: 6px;
+  }
+  #home-stats .xp-bar-fill {
+    height: 6px; border-radius: 3px;
+    background: var(--amber); transition: width 0.3s;
+  }
+  #home-stats .daily-line { color: var(--cyan); font-size: 13px; }
+  #home-stats .streak { color: var(--lime); }
 </style>
 </head>
 <body>
@@ -91,6 +113,11 @@
   <div class="screen active" id="s-home">
     <div class="title h1">WILDSIGNAL</div>
     <div class="subtitle">creatures hiding in the noise</div>
+    <div id="home-stats">
+      <div class="lvl-line" id="hs-level">LVL 1 · WANDERER</div>
+      <div class="xp-bar-bg"><div class="xp-bar-fill" id="hs-xpbar" style="width:0%"></div></div>
+      <div class="daily-line" id="hs-daily">Today: 0/10 &nbsp;·&nbsp; <span class="streak" id="hs-streak">0 day streak</span></div>
+    </div>
     <button class="focusable" data-act="hunt">Start Hunt</button>
     <button class="focusable" data-act="dex">Field Log</button>
     <button class="focusable" data-act="help">How To Play</button>
@@ -103,8 +130,9 @@
     <div class="body" style="margin:20px 0">
       Signals spawn in the world around you. <b>Turn your head</b> to sweep the
       radar and walk toward the nearest blip. Get close and face it to trigger an
-      <b>encounter</b>. Then <b>aim</b> by turning your head and <b>pinch (⏎)</b>
-      — or flick your hand — to lock the signal. Caught signals go in your Field Log.
+      <b>encounter</b>. Two rings oscillate at different speeds — <b>time your throw</b>
+      so both land in the green zone at once. <b>Pinch (⏎)</b> or flick to lock.
+      Hit your <b>daily goal</b> to earn bonus XP and keep your streak alive.
     </div>
     <button class="focusable" data-act="home">Back</button>
   </div>
@@ -116,7 +144,7 @@
     <button class="focusable" data-act="home">Back</button>
   </div>
 
-  <!-- PAUSE (in-hunt menu, focus-driven) -->
+  <!-- PAUSE -->
   <div class="screen" id="s-pause">
     <div class="h1" style="font-size:54px;color:var(--cyan)">PAUSED</div>
     <button class="focusable" data-act="resume">Resume</button>
@@ -136,16 +164,6 @@
 
 <script>
 "use strict";
-/* ================================================================
-   ARCHITECTURE
-   - SENSORS: thin wrappers over DeviceOrientation / DeviceMotion /
-     geolocation, each with an `available` flag and a desktop fallback.
-   - WORLD: creatures are anchored to real lat/lng. Bearing + distance
-     are computed against the player's GPS fix (haversine).
-   - LOOP: a single requestAnimationFrame render; sensor events only
-     update state (no per-event DOM writes) per Meta's best practices.
-   - INPUT: arrows + Enter only (Neural Band / cap-touch mapping).
-   ================================================================ */
 
 const cv = document.getElementById('cv');
 const ctx = cv.getContext('2d');
@@ -154,17 +172,38 @@ const CX = 300, CY = 300;
 // ---- Tunables -------------------------------------------------
 const CFG = {
   spawnCount: 5,
-  spawnMinM: 1, spawnMaxM: 3,     // metres from player
-  catchRangeM: 3,                 // must be this close to trigger encounter
-  facingDeg: 28,                  // must face within this to trigger encounter
-  walkSpeed: 6,                   // m per Up press (desktop fallback)
-  rotSpeed: 12,                   // deg per Left/Right (desktop fallback)
-  flickG: 1.9                     // accel magnitude (G) that counts as a throw
+  spawnMinM: 1, spawnMaxM: 3,
+  catchRangeM: 3,
+  facingDeg: 28,
+  walkSpeed: 6,
+  rotSpeed: 12,
+  flickG: 1.9,
+  // ring speeds per rarity [ring1, ring2]
+  ringSpeed: [
+    [0.016, 0.025],   // rarity 1 — easy
+    [0.022, 0.037],   // rarity 2 — medium
+    [0.030, 0.052],   // rarity 3 — hard
+  ],
+  sweetLo: 0.35, sweetHi: 0.65,
 };
 
-// Original creatures — no third-party IP.
+// ---- Levels ---------------------------------------------------
+const LEVELS = [
+  { level:1,  title:'Wanderer',   xp:0    },
+  { level:2,  title:'Scout',      xp:100  },
+  { level:3,  title:'Tracker',    xp:250  },
+  { level:4,  title:'Hunter',     xp:500  },
+  { level:5,  title:'Stalker',    xp:900  },
+  { level:6,  title:'Predator',   xp:1500 },
+  { level:7,  title:'Apex',       xp:2500 },
+  { level:8,  title:'Phantom',    xp:4000 },
+  { level:9,  title:'Specter',    xp:6000 },
+  { level:10, title:'WildSignal', xp:9000 },
+];
+const XP_PER_RARITY = [0, 10, 25, 50]; // index = rarity
+
 const SPECIES = [
-  { id:'glimmer', name:'Glimmer',  color:'#5BFF6B', rarity:1, shape:'orb'  },
+  { id:'glimmer', name:'Glimmer',  color:'#5BFF6B', rarity:1, shape:'orb'   },
   { id:'voltik',  name:'Voltik',   color:'#00E5FF', rarity:1, shape:'spike' },
   { id:'mossback',name:'Mossback', color:'#FFC400', rarity:2, shape:'shell' },
   { id:'nyx',     name:'Nyx',      color:'#FF4FD8', rarity:3, shape:'wisp'  },
@@ -172,15 +211,84 @@ const SPECIES = [
 
 // ---- Game state ----------------------------------------------
 const state = {
-  mode: 'home',          // home | hunt | encounter | (overlay screens)
+  mode: 'home',
   player: { lat: null, lng: null, heading: 0 },
-  creatures: [],         // {lat,lng,species,id}
-  target: null,          // creature currently in encounter
-  reticle: 0,            // -1..1 horizontal aim
-  ring: 0,               // 0..1 oscillating capture ring
-  ringDir: 1,
+  creatures: [],
+  target: null,
+  reticle: 0,
+  ring: 0,  ringDir: 1,
+  ring2: 0, ring2Dir: 1,
   flick: false,
-  sim: { active:false, x:0, y:0 } // metres in a local plane (desktop fallback)
+  syncFlash: 0,      // frames remaining for SYNC! flash
+  sim: { active:false, x:0, y:0 }
+};
+
+// ================================================================
+// PROGRESS (XP, level, streak, daily goal)
+// ================================================================
+const Progress = {
+  _key: 'ws_progress',
+
+  load() {
+    try { return JSON.parse(localStorage.getItem(this._key) || 'null') || this._default(); }
+    catch(e) { return this._default(); }
+  },
+  save(p) { localStorage.setItem(this._key, JSON.stringify(p)); },
+  _default() { return { xp:0, streak:0, lastDate:null, dailyCount:0 }; },
+
+  todayStr() { return new Date().toISOString().slice(0,10); },
+
+  // Call on each new session / home screen render to roll over daily count if needed.
+  refresh(p) {
+    const today = this.todayStr();
+    if (p.lastDate === today) return p;
+    // Check if yesterday — if not, streak resets
+    const yesterday = new Date(Date.now() - 864e5).toISOString().slice(0,10);
+    if (p.lastDate !== yesterday) p.streak = 0;
+    p.dailyCount = 0;
+    p.lastDate = today;
+    this.save(p);
+    return p;
+  },
+
+  dailyGoal(streak) {
+    if (streak < 7)  return 10;
+    if (streak < 14) return 15;
+    return 20;
+  },
+
+  getLevelInfo(xp) {
+    let cur = LEVELS[0];
+    for (const l of LEVELS) { if (xp >= l.xp) cur = l; else break; }
+    const next = LEVELS.find(l => l.xp > xp);
+    const xpIntoLevel = xp - cur.xp;
+    const xpNeeded = next ? next.xp - cur.xp : 1;
+    return { level: cur, next, pct: next ? xpIntoLevel / xpNeeded : 1 };
+  },
+
+  awardCatch(sp) {
+    const p = this.refresh(this.load());
+    const goal = this.dailyGoal(p.streak);
+    const wasAtGoal = p.dailyCount >= goal;
+    p.dailyCount++;
+    const hitGoal = !wasAtGoal && p.dailyCount >= goal;
+
+    let xpGain = XP_PER_RARITY[sp.rarity];
+    let bonus = false;
+    if (hitGoal) { xpGain = Math.round(xpGain * 1.5); bonus = true; }
+
+    const oldLevel = this.getLevelInfo(p.xp).level;
+    p.xp += xpGain;
+    const newLevel = this.getLevelInfo(p.xp).level;
+    const levelUp = newLevel.level > oldLevel.level;
+
+    if (hitGoal) {
+      p.streak++;
+      p.lastDate = this.todayStr();
+    }
+    this.save(p);
+    return { xpGain, bonus, hitGoal, levelUp, newLevel, goal };
+  }
 };
 
 // ================================================================
@@ -191,16 +299,15 @@ const Sensors = {
   watchId:null,
 
   async requestAll() {
-    // Must be called from a user gesture (Enter on "Start Hunt").
     try {
       if (typeof DeviceOrientationEvent !== 'undefined' &&
           typeof DeviceOrientationEvent.requestPermission === 'function') {
         const st = await DeviceOrientationEvent.requestPermission();
         if (st === 'granted') this._attachOrient();
       } else if (typeof DeviceOrientationEvent !== 'undefined') {
-        this._attachOrient(); // glasses runtime / most Android grant automatically
+        this._attachOrient();
       }
-    } catch(e){ /* fall back to keyboard heading */ }
+    } catch(e){}
 
     try {
       if (typeof DeviceMotionEvent !== 'undefined' &&
@@ -220,7 +327,6 @@ const Sensors = {
     window.addEventListener('deviceorientation', (e) => {
       if (e.alpha == null) return;
       this.orient = true;
-      // alpha: compass heading 0–360 (rotation around z)
       state.player.heading = e.alpha;
     });
   },
@@ -231,7 +337,7 @@ const Sensors = {
       if (!a) return;
       this.motion = true;
       const g = Math.sqrt(a.x*a.x + a.y*a.y + a.z*a.z) / 9.81;
-      if (g > CFG.flickG) state.flick = true; // forward "flick to throw"
+      if (g > CFG.flickG) state.flick = true;
     });
   },
 
@@ -247,17 +353,15 @@ const Sensors = {
         if (!state.creatures.length) spawnAround();
         updateSensorChips();
       },
-      (err) => { this._startSim(); }, // permission denied / phone offline
+      () => { this._startSim(); },
       { enableHighAccuracy:true, timeout:15000, maximumAge:5000 }
     );
-    // If no fix arrives quickly (e.g. desktop preview), simulate.
     setTimeout(() => { if (!this.geo) this._startSim(); }, 3500);
   },
 
   _startSim() {
     if (state.sim.active || this.geo) return;
     state.sim.active = true;
-    // Anchor a virtual position so haversine still works.
     state.player.lat = 52.0; state.player.lng = 4.5;
     state.sim.x = 0; state.sim.y = 0;
     if (!state.creatures.length) spawnAround();
@@ -266,9 +370,9 @@ const Sensors = {
 };
 
 // ================================================================
-// GEO MATH  (anchor creatures to real lat/lng)
+// GEO MATH
 // ================================================================
-const R = 6371000; // earth radius m
+const R = 6371000;
 const toRad = d => d*Math.PI/180, toDeg = r => r*180/Math.PI;
 
 function destPoint(lat, lng, bearingDeg, distM) {
@@ -290,7 +394,6 @@ function bearingTo(lat1,lng1,lat2,lng2) {
             Math.sin(toRad(lat1))*Math.cos(toRad(lat2))*Math.cos(toRad(lng2-lng1));
   return (toDeg(Math.atan2(y,x))+360)%360;
 }
-// shortest signed angle a->b in degrees (-180..180)
 function angDelta(a,b){ let d=(b-a+540)%360-180; return d; }
 
 function spawnAround() {
@@ -304,13 +407,11 @@ function spawnAround() {
   }
 }
 function pickSpecies(){
-  // rarer species are less likely
   const weighted = [];
   SPECIES.forEach(s => { for(let k=0;k<(4-s.rarity);k++) weighted.push(s); });
   return weighted[Math.floor(Math.random()*weighted.length)];
 }
 
-// In sim mode, derive lat/lng from the local metre plane each frame.
 function applySimMovement(){
   if (!state.sim.active) return;
   const p = destPoint(52.0, 4.5,
@@ -319,7 +420,6 @@ function applySimMovement(){
   state.player.lat = p.lat; state.player.lng = p.lng;
 }
 
-// nearest creature + its bearing/distance relative to player
 function nearest(){
   let best=null, bd=Infinity;
   for (const c of state.creatures){
@@ -327,19 +427,14 @@ function nearest(){
     if (d<bd){ bd=d; best=c; }
   }
   if (!best) return null;
-  return {
-    c: best,
-    dist: bd,
-    bearing: bearingTo(state.player.lat,state.player.lng,best.lat,best.lng)
-  };
+  return { c:best, dist:bd, bearing:bearingTo(state.player.lat,state.player.lng,best.lat,best.lng) };
 }
 
 // ================================================================
-// INPUT (arrows + Enter — Neural Band / cap-touch)
+// INPUT
 // ================================================================
 document.addEventListener('keydown', (e) => {
   const k = e.key;
-  // Overlay screens with focusable menus: let native focus move handle it
   if (isMenuMode()) {
     if (k==='ArrowUp'||k==='ArrowLeft'){ moveFocus(-1); e.preventDefault(); }
     else if (k==='ArrowDown'||k==='ArrowRight'){ moveFocus(1); e.preventDefault(); }
@@ -365,11 +460,9 @@ document.addEventListener('keydown', (e) => {
 
 function walk(m){
   if (state.sim.active){
-    // move along current heading in the local plane
     state.sim.x += m*Math.sin(toRad(state.player.heading));
     state.sim.y += m*Math.cos(toRad(state.player.heading));
   }
-  // On-glass with real GPS, walking is physical — nothing to simulate.
 }
 function rotate(d){ if (!Sensors.orient) state.player.heading=(state.player.heading+d+360)%360; }
 
@@ -381,15 +474,14 @@ const screens = {
   dex:document.getElementById('s-dex'), pause:document.getElementById('s-pause'),
   result:document.getElementById('s-result')
 };
-function isMenuMode(){
-  return ['home','help','dex','pause','result'].includes(state.mode);
-}
+function isMenuMode(){ return ['home','help','dex','pause','result'].includes(state.mode); }
 function showScreen(name){
   Object.values(screens).forEach(s=>s.classList.remove('active'));
   if (screens[name]){
     screens[name].classList.add('active');
     const f=screens[name].querySelector('.focusable'); if(f) f.focus();
   }
+  if (name==='home') renderHomeStats();
 }
 function moveFocus(dir){
   const scr = screens[state.mode]; if(!scr) return;
@@ -423,6 +515,25 @@ async function startHunt(){
   if (state.player.lat==null) Sensors._startSim();
 }
 
+function renderHomeStats(){
+  const p = Progress.refresh(Progress.load());
+  const goal = Progress.dailyGoal(p.streak);
+  const info = Progress.getLevelInfo(p.xp);
+  const pct = Math.round(info.pct * 100);
+
+  document.getElementById('hs-level').textContent =
+    `LVL ${info.level.level} · ${info.level.title.toUpperCase()}`;
+  document.getElementById('hs-xpbar').style.width = pct + '%';
+
+  const xpLine = info.next
+    ? `${p.xp - info.level.xp} / ${info.next.xp - info.level.xp} XP`
+    : 'MAX LEVEL';
+  document.getElementById('hs-daily').innerHTML =
+    `Today: ${Math.min(p.dailyCount, goal)}/${goal} &nbsp;·&nbsp; ` +
+    `<span class="streak">${p.streak > 0 ? '🔥 ' + p.streak + ' day streak' : 'no streak yet'}</span>` +
+    ` &nbsp;·&nbsp; ${xpLine}`;
+}
+
 // ================================================================
 // ENCOUNTER + CATCH
 // ================================================================
@@ -431,44 +542,63 @@ function maybeStartEncounter(near){
   const facing = Math.abs(angDelta(state.player.heading, near.bearing));
   if (near.dist <= CFG.catchRangeM && facing <= CFG.facingDeg){
     state.target = near.c;
-    state.reticle = 0; state.ring = 0; state.ringDir = 1; state.flick=false;
-    state.mode='encounter';
+    state.reticle = 0;
+    state.ring = 0;  state.ringDir = 1;
+    state.ring2 = 0.5; state.ring2Dir = 1; // start offset so they're not in sync
+    state.flick = false; state.syncFlash = 0;
+    state.mode = 'encounter';
   }
 }
+
+function inSweet(v){ return v >= CFG.sweetLo && v <= CFG.sweetHi; }
+
 function resolveThrow(){
-  // aim quality: reticle near 0 (centered) is best
   const aimQ = 1 - Math.min(1, Math.abs(state.reticle));
-  // ring quality: ring near 0.5 (sweet spot) is best
-  const ringQ = 1 - Math.min(1, Math.abs(state.ring-0.5)*2);
-  const rarityPenalty = 1 - (state.target.species.rarity-1)*0.18;
-  const chance = aimQ*0.55 + ringQ*0.45;
-  const success = (chance * rarityPenalty) > 0.45;
-  state.flick=false;
+  const r1ok = inSweet(state.ring);
+  const r2ok = inSweet(state.ring2);
+  const ringQ = r1ok && r2ok ? 1.0 : (r1ok || r2ok ? 0.35 : 0.0);
+  const rarityPenalty = 1 - (state.target.species.rarity - 1) * 0.18;
+  const chance = aimQ * 0.4 + ringQ * 0.6;
+  const success = (chance * rarityPenalty) > 0.42;
+  state.flick = false;
+
   if (success){
+    const result = Progress.awardCatch(state.target.species);
     addToDex(state.target.species);
     state.creatures = state.creatures.filter(c=>c.id!==state.target.id);
-    showResult(true, state.target.species);
+    showResult(true, state.target.species, result);
   } else {
-    // 50% the signal scatters away (re-spawns farther), else stays
-    if (Math.random()<0.5){
+    if (Math.random() < 0.5){
       const br=Math.random()*360, dist=CFG.spawnMaxM*0.8;
       const p=destPoint(state.player.lat,state.player.lng,br,dist);
       const c=state.creatures.find(x=>x.id===state.target.id);
       if(c){ c.lat=p.lat; c.lng=p.lng; }
     }
-    showResult(false, state.target.species);
+    showResult(false, state.target.species, null);
   }
 }
-function showResult(ok, sp){
-  state.mode='result';
-  document.getElementById('result-title').textContent = ok?'LOCKED!':'LOST IT';
-  document.getElementById('result-title').style.color = ok?sp.color:'#ff5b5b';
-  document.getElementById('result-body').innerHTML = ok
-    ? `<b style="color:${sp.color}">${sp.name}</b> added to your Field Log.`
-    : `The signal scattered. Track it down again.`;
+
+function showResult(ok, sp, progress){
+  state.mode = 'result';
+  document.getElementById('result-title').textContent = ok ? 'LOCKED!' : 'LOST IT';
+  document.getElementById('result-title').style.color = ok ? sp.color : '#ff5b5b';
+
+  let body = '';
+  if (ok && progress) {
+    body = `<b style="color:${sp.color}">${sp.name}</b> added to your Field Log.<br>`;
+    body += `<span style="color:var(--amber)">+${progress.xpGain} XP`;
+    if (progress.bonus) body += ' (goal bonus!)';
+    body += '</span>';
+    if (progress.levelUp)
+      body += `<br><span style="color:var(--lime)">LEVEL UP → ${progress.newLevel.title.toUpperCase()}!</span>`;
+    if (progress.hitGoal)
+      body += `<br><span style="color:var(--lime)">Daily goal hit! Streak extended.</span>`;
+  } else {
+    body = 'The signal scattered. Track it down again.';
+  }
+  document.getElementById('result-body').innerHTML = body;
   showScreen('result');
-  // after the result, returning continues the hunt
-  screens.result.querySelector('.focusable').dataset.act='resume';
+  screens.result.querySelector('.focusable').dataset.act = 'resume';
 }
 
 // ================================================================
@@ -482,13 +612,16 @@ function addToDex(sp){
 function renderDex(){
   const d=loadDex(); const box=document.getElementById('dexlist');
   const total=Object.values(d).reduce((a,b)=>a+b,0);
+  const p = Progress.load();
+  const info = Progress.getLevelInfo(p.xp);
   if(!total){ box.innerHTML='<span style="color:var(--dim)">No signals logged yet.</span>'; return; }
   box.innerHTML = SPECIES.map(s=>{
     const n=d[s.id]||0;
     return `<div style="font-family:'Bebas Neue';font-size:30px;letter-spacing:2px;
       color:${n?s.color:'var(--dim)'};margin:4px 0">
       ${s.name} <span style="font-family:'Share Tech Mono';font-size:18px">×${n}</span></div>`;
-  }).join('') + `<div style="margin-top:10px;color:var(--dim);font-size:16px">${total} total</div>`;
+  }).join('') +
+  `<div style="margin-top:10px;color:var(--dim);font-size:16px">${total} total &nbsp;·&nbsp; <span style="color:var(--amber)">LVL ${info.level.level} ${info.level.title}</span></div>`;
 }
 
 // ================================================================
@@ -505,23 +638,20 @@ function drawRadar(){
   const near = nearest();
   maybeStartEncounter(near);
 
-  // radar rings
   ctx.save();
   ctx.translate(CX,CY);
   for (let r=80;r<=240;r+=80){
     ctx.beginPath(); ctx.arc(0,0,r,0,Math.PI*2);
     ctx.strokeStyle='rgba(0,229,255,0.18)'; ctx.lineWidth=1.5; ctx.stroke();
   }
-  // heading wedge (where you're looking = up)
   ctx.beginPath(); ctx.moveTo(0,0);
   ctx.arc(0,0,250,-Math.PI/2-toRad(CFG.facingDeg),-Math.PI/2+toRad(CFG.facingDeg));
   ctx.closePath(); ctx.fillStyle='rgba(91,255,107,0.07)'; ctx.fill();
 
-  // creature blips (rotated so player's heading points up)
   for (const c of state.creatures){
     const d=haversine(state.player.lat,state.player.lng,c.lat,c.lng);
     const b=bearingTo(state.player.lat,state.player.lng,c.lat,c.lng);
-    const rel=toRad(angDelta(state.player.heading,b)); // 0 = straight ahead
+    const rel=toRad(angDelta(state.player.heading,b));
     const rr=Math.min(240, 40+d*3);
     const x=Math.sin(rel)*rr, y=-Math.cos(rel)*rr;
     ctx.beginPath(); ctx.arc(x,y,7,0,Math.PI*2);
@@ -530,13 +660,10 @@ function drawRadar(){
   }
   ctx.restore();
 
-  // center marker (you)
   ctx.beginPath(); ctx.moveTo(CX,CY-12); ctx.lineTo(CX-9,CY+8); ctx.lineTo(CX+9,CY+8);
   ctx.closePath(); ctx.fillStyle='#fff'; ctx.fill();
 
-  // readout
   ctx.font="22px 'Share Tech Mono'"; ctx.textAlign='center';
-  ctx.fillStyle='var(--cyan)';
   if (near){
     const facing=Math.abs(angDelta(state.player.heading,near.bearing));
     ctx.fillStyle = facing<=CFG.facingDeg ? '#5BFF6B' : '#00E5FF';
@@ -544,45 +671,90 @@ function drawRadar(){
     ctx.fillStyle='#4a6b72'; ctx.font="16px 'Share Tech Mono'";
     ctx.fillText(facing<=CFG.facingDeg?'facing it — get closer':'turn to face the blip',300,548);
   }
-  // hint
+
+  // daily goal bar at top
+  const p = Progress.load();
+  const goal = Progress.dailyGoal(p.streak);
+  const barW = 200, barX = CX - barW/2;
+  ctx.fillStyle='rgba(255,255,255,0.08)'; ctx.fillRect(barX, 18, barW, 8);
+  const fill = Math.min(1, p.dailyCount / goal);
+  ctx.fillStyle = fill >= 1 ? '#5BFF6B' : '#FFC400';
+  ctx.fillRect(barX, 18, barW * fill, 8);
+  ctx.font="13px 'Share Tech Mono'"; ctx.fillStyle='#4a6b72';
+  ctx.fillText(`${Math.min(p.dailyCount,goal)}/${goal} today`, CX, 42);
+
   ctx.fillStyle='#4a6b72'; ctx.font="15px 'Share Tech Mono'";
   ctx.fillText('◄► turn   ▲ walk   ⏎ menu', 300, 580);
 }
 
 function drawEncounter(){
-  // capture ring oscillates (sweet spot at 0.5)
-  state.ring += 0.018*state.ringDir;
-  if (state.ring>=1){ state.ring=1; state.ringDir=-1; }
-  if (state.ring<=0){ state.ring=0; state.ringDir=1; }
+  const sp = state.target.species;
+  const ri = sp.rarity - 1;
+  const speeds = CFG.ringSpeed[ri];
+
+  // advance rings
+  state.ring  += speeds[0] * state.ringDir;
+  state.ring2 += speeds[1] * state.ring2Dir;
+  if (state.ring  >= 1){ state.ring  = 1; state.ringDir  = -1; }
+  if (state.ring  <= 0){ state.ring  = 0; state.ringDir  =  1; }
+  if (state.ring2 >= 1){ state.ring2 = 1; state.ring2Dir = -1; }
+  if (state.ring2 <= 0){ state.ring2 = 0; state.ring2Dir =  1; }
+
+  const synced = inSweet(state.ring) && inSweet(state.ring2);
+  if (synced) state.syncFlash = 8;
+  else if (state.syncFlash > 0) state.syncFlash--;
+
   if (state.flick){ resolveThrow(); return; }
 
-  const sp=state.target.species;
-  const t=Date.now()/600;
-  const bob=Math.sin(t)*10;
+  const t = Date.now() / 600;
+  const bob = Math.sin(t) * 10;
+  drawCreature(CX, CY - 30 + bob, 70, sp);
 
-  // creature
-  drawCreature(CX, CY-20+bob, 70, sp);
+  // reticle
+  const rx = CX + state.reticle * 150;
+  ctx.beginPath(); ctx.arc(rx, CY-30, 26, 0, Math.PI*2);
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(rx-34,CY-30); ctx.lineTo(rx-18,CY-30);
+  ctx.moveTo(rx+18,CY-30); ctx.lineTo(rx+34,CY-30);
+  ctx.stroke();
 
-  // reticle (aim) — follows head turn; centered = best
-  const rx = CX + state.reticle*150;
-  ctx.beginPath(); ctx.arc(rx, CY-20, 26, 0, Math.PI*2);
-  ctx.strokeStyle='#fff'; ctx.lineWidth=2; ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(rx-34,CY-20); ctx.lineTo(rx-18,CY-20);
-  ctx.moveTo(rx+18,CY-20); ctx.lineTo(rx+34,CY-20); ctx.stroke();
+  // dual ring meters
+  const meterW = 300, mx = CX - meterW/2;
 
-  // capture ring meter
-  const meterW=300, mx=CX-meterW/2, my=480;
-  ctx.fillStyle='rgba(255,255,255,0.12)'; ctx.fillRect(mx,my,meterW,16);
-  // sweet zone
-  ctx.fillStyle='rgba(91,255,107,0.35)'; ctx.fillRect(mx+meterW*0.4,my,meterW*0.2,16);
-  // marker
-  ctx.fillStyle=Math.abs(state.ring-0.5)<0.1?'#5BFF6B':'#FFC400';
-  ctx.fillRect(mx+meterW*state.ring-3, my-4, 6, 24);
+  // ring 1 (cyan)
+  const m1y = 456;
+  ctx.fillStyle='rgba(255,255,255,0.10)'; ctx.fillRect(mx, m1y, meterW, 14);
+  ctx.fillStyle='rgba(91,255,107,0.30)';
+  ctx.fillRect(mx + meterW*CFG.sweetLo, m1y, meterW*(CFG.sweetHi-CFG.sweetLo), 14);
+  ctx.fillStyle = inSweet(state.ring) ? '#5BFF6B' : '#00E5FF';
+  ctx.fillRect(mx + meterW*state.ring - 3, m1y-4, 6, 22);
+
+  // ring 2 (magenta)
+  const m2y = 482;
+  ctx.fillStyle='rgba(255,255,255,0.10)'; ctx.fillRect(mx, m2y, meterW, 14);
+  ctx.fillStyle='rgba(91,255,107,0.30)';
+  ctx.fillRect(mx + meterW*CFG.sweetLo, m2y, meterW*(CFG.sweetHi-CFG.sweetLo), 14);
+  ctx.fillStyle = inSweet(state.ring2) ? '#5BFF6B' : '#FF4FD8';
+  ctx.fillRect(mx + meterW*state.ring2 - 3, m2y-4, 6, 22);
+
+  // labels
+  ctx.font="11px 'Share Tech Mono'"; ctx.textAlign='left'; ctx.fillStyle='#4a6b72';
+  ctx.fillText('R1', mx - 26, m1y + 11);
+  ctx.fillText('R2', mx - 26, m2y + 11);
+
+  // SYNC flash
+  if (state.syncFlash > 0){
+    const alpha = state.syncFlash / 8;
+    ctx.font="32px 'Bebas Neue'"; ctx.textAlign='center';
+    ctx.fillStyle=`rgba(91,255,107,${alpha})`;
+    ctx.fillText('SYNC — THROW NOW!', CX, 440);
+  }
 
   ctx.font="30px 'Bebas Neue'"; ctx.textAlign='center'; ctx.fillStyle=sp.color;
   ctx.fillText(sp.name.toUpperCase()+' SIGNAL', 300, 110);
   ctx.font="16px 'Share Tech Mono'"; ctx.fillStyle='#4a6b72';
-  ctx.fillText('◄► aim on it · ⏎ / flick to lock', 300, 540);
+  ctx.fillText('◄► aim · ⏎ throw when both bars are green', 300, 540);
 }
 
 function drawCreature(x,y,r,sp){
@@ -602,7 +774,7 @@ function drawCreature(x,y,r,sp){
     ctx.lineTo(-r*0.7,r*0.3); ctx.closePath(); ctx.fill();
     ctx.strokeStyle='#000'; for(let i=1;i<3;i++){ ctx.beginPath();
       ctx.arc(0,0,r*0.7*(i/3),Math.PI,0); ctx.stroke(); }
-  } else { // wisp
+  } else {
     ctx.beginPath(); ctx.moveTo(0,-r*0.8);
     ctx.bezierCurveTo(r*0.8,-r*0.4, r*0.6,r*0.6, 0,r*0.8);
     ctx.bezierCurveTo(-r*0.6,r*0.6, -r*0.8,-r*0.4, 0,-r*0.8);
