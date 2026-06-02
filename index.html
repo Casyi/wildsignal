@@ -1,0 +1,632 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<!-- MRBD: lock the 600x600 viewport so nothing zooms or scrolls -->
+<meta name="viewport" content="width=600, height=600, initial-scale=1.0, user-scalable=no">
+<title>WildSignal</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Share+Tech+Mono&display=swap" rel="stylesheet">
+<style>
+  /* ============================================================
+     WildSignal — a creature catcher for Meta Ray-Ban Display.
+     Display rules followed:
+       - Pure black = transparent on the additive waveguide.
+       - Bright, high-contrast colors only.
+       - Fixed 600x600, overflow hidden, no scrolling.
+       - All menu items are .focusable, reached by arrows + Enter.
+     ============================================================ */
+  :root {
+    --cyan:   #00E5FF;
+    --lime:   #5BFF6B;
+    --amber:  #FFC400;
+    --magenta:#FF4FD8;
+    --dim:    #4a6b72;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 600px; height: 600px;
+    overflow: hidden;
+    background: #000;            /* transparent on-glass */
+    color: var(--cyan);
+    font-family: 'Share Tech Mono', monospace;
+    -webkit-font-smoothing: antialiased;
+  }
+  #stage { position: relative; width: 600px; height: 600px; }
+  canvas { position: absolute; inset: 0; }
+
+  /* --- Shared HUD chrome --- */
+  .h1 { font-family: 'Bebas Neue', sans-serif; letter-spacing: 3px; line-height: 1; }
+  .screen {
+    position: absolute; inset: 0;
+    display: none; flex-direction: column;
+    align-items: center; justify-content: center;
+    padding: 40px; text-align: center;
+  }
+  .screen.active { display: flex; }
+
+  /* --- Focusable menu items (arrow + Enter navigation) --- */
+  .focusable {
+    transition: all 140ms ease;
+    border: 2px solid transparent;
+    min-height: 88px;                 /* MRBD minimum tap target */
+    min-width: 320px;
+    display: flex; align-items: center; justify-content: center;
+    font-family: 'Bebas Neue', sans-serif;
+    font-size: 34px; letter-spacing: 2px;
+    color: var(--cyan);
+    background: rgba(0,229,255,0.04);
+    border-radius: 14px;
+    margin: 9px 0;
+    outline: none;
+  }
+  .focusable:focus {
+    border-color: var(--cyan);
+    color: #fff;
+    box-shadow: 0 0 26px rgba(0,229,255,0.45);
+    background: rgba(0,229,255,0.10);
+  }
+
+  .title { font-size: 92px; color: var(--lime);
+           text-shadow: 0 0 24px rgba(91,255,107,0.5); }
+  .subtitle { font-size: 20px; color: var(--dim); margin-bottom: 30px;
+              letter-spacing: 2px; }
+  .body { font-size: 20px; line-height: 1.5; color: var(--cyan); max-width: 460px; }
+  .body b { color: var(--amber); }
+  .hint { position: absolute; bottom: 22px; font-size: 16px; color: var(--dim);
+          letter-spacing: 1px; }
+
+  /* sensor status chips (handy when debugging on-glass) */
+  #sensors { position: absolute; top: 14px; right: 16px; font-size: 14px;
+             text-align: right; color: var(--dim); }
+  #sensors .ok { color: var(--lime); }
+  #sensors .no { color: #ff5b5b; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="cv" width="600" height="600"></canvas>
+
+  <!-- HOME -->
+  <div class="screen active" id="s-home">
+    <div class="title h1">WILDSIGNAL</div>
+    <div class="subtitle">creatures hiding in the noise</div>
+    <button class="focusable" data-act="hunt">Start Hunt</button>
+    <button class="focusable" data-act="dex">Field Log</button>
+    <button class="focusable" data-act="help">How To Play</button>
+    <div class="hint">▲▼ move focus &nbsp;•&nbsp; ⏎ select</div>
+  </div>
+
+  <!-- HELP -->
+  <div class="screen" id="s-help">
+    <div class="h1" style="font-size:46px;color:var(--amber)">HOW TO PLAY</div>
+    <div class="body" style="margin:20px 0">
+      Signals spawn in the world around you. <b>Turn your head</b> to sweep the
+      radar and walk toward the nearest blip. Get close and face it to trigger an
+      <b>encounter</b>. Then <b>aim</b> by turning your head and <b>pinch (⏎)</b>
+      — or flick your hand — to lock the signal. Caught signals go in your Field Log.
+    </div>
+    <button class="focusable" data-act="home">Back</button>
+  </div>
+
+  <!-- DEX / FIELD LOG -->
+  <div class="screen" id="s-dex">
+    <div class="h1" style="font-size:46px;color:var(--magenta)">FIELD LOG</div>
+    <div id="dexlist" class="body" style="margin:18px 0;min-height:120px"></div>
+    <button class="focusable" data-act="home">Back</button>
+  </div>
+
+  <!-- PAUSE (in-hunt menu, focus-driven) -->
+  <div class="screen" id="s-pause">
+    <div class="h1" style="font-size:54px;color:var(--cyan)">PAUSED</div>
+    <button class="focusable" data-act="resume">Resume</button>
+    <button class="focusable" data-act="dex">Field Log</button>
+    <button class="focusable" data-act="home">Exit Hunt</button>
+  </div>
+
+  <!-- RESULT -->
+  <div class="screen" id="s-result">
+    <div id="result-title" class="h1" style="font-size:64px"></div>
+    <div id="result-body" class="body" style="margin:18px 0"></div>
+    <button class="focusable" data-act="resume">Continue</button>
+  </div>
+
+  <div id="sensors"></div>
+</div>
+
+<script>
+"use strict";
+/* ================================================================
+   ARCHITECTURE
+   - SENSORS: thin wrappers over DeviceOrientation / DeviceMotion /
+     geolocation, each with an `available` flag and a desktop fallback.
+   - WORLD: creatures are anchored to real lat/lng. Bearing + distance
+     are computed against the player's GPS fix (haversine).
+   - LOOP: a single requestAnimationFrame render; sensor events only
+     update state (no per-event DOM writes) per Meta's best practices.
+   - INPUT: arrows + Enter only (Neural Band / cap-touch mapping).
+   ================================================================ */
+
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const CX = 300, CY = 300;
+
+// ---- Tunables -------------------------------------------------
+const CFG = {
+  spawnCount: 5,
+  spawnMinM: 18, spawnMaxM: 70,   // metres from player
+  catchRangeM: 14,                // must be this close to trigger encounter
+  facingDeg: 28,                  // must face within this to trigger encounter
+  walkSpeed: 6,                   // m per Up press (desktop fallback)
+  rotSpeed: 12,                   // deg per Left/Right (desktop fallback)
+  flickG: 1.9                     // accel magnitude (G) that counts as a throw
+};
+
+// Original creatures — no third-party IP.
+const SPECIES = [
+  { id:'glimmer', name:'Glimmer',  color:'#5BFF6B', rarity:1, shape:'orb'  },
+  { id:'voltik',  name:'Voltik',   color:'#00E5FF', rarity:1, shape:'spike' },
+  { id:'mossback',name:'Mossback', color:'#FFC400', rarity:2, shape:'shell' },
+  { id:'nyx',     name:'Nyx',      color:'#FF4FD8', rarity:3, shape:'wisp'  },
+];
+
+// ---- Game state ----------------------------------------------
+const state = {
+  mode: 'home',          // home | hunt | encounter | (overlay screens)
+  player: { lat: null, lng: null, heading: 0 },
+  creatures: [],         // {lat,lng,species,id}
+  target: null,          // creature currently in encounter
+  reticle: 0,            // -1..1 horizontal aim
+  ring: 0,               // 0..1 oscillating capture ring
+  ringDir: 1,
+  flick: false,
+  sim: { active:false, x:0, y:0 } // metres in a local plane (desktop fallback)
+};
+
+// ================================================================
+// SENSORS
+// ================================================================
+const Sensors = {
+  orient:false, motion:false, geo:false,
+  watchId:null,
+
+  async requestAll() {
+    // Must be called from a user gesture (Enter on "Start Hunt").
+    try {
+      if (typeof DeviceOrientationEvent !== 'undefined' &&
+          typeof DeviceOrientationEvent.requestPermission === 'function') {
+        const st = await DeviceOrientationEvent.requestPermission();
+        if (st === 'granted') this._attachOrient();
+      } else if (typeof DeviceOrientationEvent !== 'undefined') {
+        this._attachOrient(); // glasses runtime / most Android grant automatically
+      }
+    } catch(e){ /* fall back to keyboard heading */ }
+
+    try {
+      if (typeof DeviceMotionEvent !== 'undefined' &&
+          typeof DeviceMotionEvent.requestPermission === 'function') {
+        const st = await DeviceMotionEvent.requestPermission();
+        if (st === 'granted') this._attachMotion();
+      } else if (typeof DeviceMotionEvent !== 'undefined') {
+        this._attachMotion();
+      }
+    } catch(e){}
+
+    this._startGeo();
+    updateSensorChips();
+  },
+
+  _attachOrient() {
+    window.addEventListener('deviceorientation', (e) => {
+      if (e.alpha == null) return;
+      this.orient = true;
+      // alpha: compass heading 0–360 (rotation around z)
+      state.player.heading = e.alpha;
+    });
+  },
+
+  _attachMotion() {
+    window.addEventListener('devicemotion', (e) => {
+      const a = e.accelerationIncludingGravity;
+      if (!a) return;
+      this.motion = true;
+      const g = Math.sqrt(a.x*a.x + a.y*a.y + a.z*a.z) / 9.81;
+      if (g > CFG.flickG) state.flick = true; // forward "flick to throw"
+    });
+  },
+
+  _startGeo() {
+    if (!('geolocation' in navigator)) { this._startSim(); return; }
+    this.watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        this.geo = true; this.sim.active = false;
+        state.player.lat = pos.coords.latitude;
+        state.player.lng = pos.coords.longitude;
+        if (pos.coords.heading != null && !this.orient)
+          state.player.heading = pos.coords.heading;
+        if (!state.creatures.length) spawnAround();
+        updateSensorChips();
+      },
+      (err) => { this._startSim(); }, // permission denied / phone offline
+      { enableHighAccuracy:true, timeout:15000, maximumAge:5000 }
+    );
+    // If no fix arrives quickly (e.g. desktop preview), simulate.
+    setTimeout(() => { if (!this.geo) this._startSim(); }, 3500);
+  },
+
+  _startSim() {
+    if (state.sim.active || this.geo) return;
+    state.sim.active = true;
+    // Anchor a virtual position so haversine still works.
+    state.player.lat = 52.0; state.player.lng = 4.5;
+    state.sim.x = 0; state.sim.y = 0;
+    if (!state.creatures.length) spawnAround();
+    updateSensorChips();
+  }
+};
+
+// ================================================================
+// GEO MATH  (anchor creatures to real lat/lng)
+// ================================================================
+const R = 6371000; // earth radius m
+const toRad = d => d*Math.PI/180, toDeg = r => r*180/Math.PI;
+
+function destPoint(lat, lng, bearingDeg, distM) {
+  const br = toRad(bearingDeg), la1 = toRad(lat), lo1 = toRad(lng);
+  const dr = distM / R;
+  const la2 = Math.asin(Math.sin(la1)*Math.cos(dr) + Math.cos(la1)*Math.sin(dr)*Math.cos(br));
+  const lo2 = lo1 + Math.atan2(Math.sin(br)*Math.sin(dr)*Math.cos(la1),
+                               Math.cos(dr)-Math.sin(la1)*Math.sin(la2));
+  return { lat: toDeg(la2), lng: toDeg(lo2) };
+}
+function haversine(lat1,lng1,lat2,lng2) {
+  const dLa = toRad(lat2-lat1), dLo = toRad(lng2-lng1);
+  const a = Math.sin(dLa/2)**2 + Math.cos(toRad(lat1))*Math.cos(toRad(lat2))*Math.sin(dLo/2)**2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+}
+function bearingTo(lat1,lng1,lat2,lng2) {
+  const y = Math.sin(toRad(lng2-lng1))*Math.cos(toRad(lat2));
+  const x = Math.cos(toRad(lat1))*Math.sin(toRad(lat2)) -
+            Math.sin(toRad(lat1))*Math.cos(toRad(lat2))*Math.cos(toRad(lng2-lng1));
+  return (toDeg(Math.atan2(y,x))+360)%360;
+}
+// shortest signed angle a->b in degrees (-180..180)
+function angDelta(a,b){ let d=(b-a+540)%360-180; return d; }
+
+function spawnAround() {
+  state.creatures = [];
+  for (let i=0;i<CFG.spawnCount;i++){
+    const sp = pickSpecies();
+    const br = Math.random()*360;
+    const dist = CFG.spawnMinM + Math.random()*(CFG.spawnMaxM-CFG.spawnMinM);
+    const p = destPoint(state.player.lat, state.player.lng, br, dist);
+    state.creatures.push({ id:'c'+i+'_'+Date.now(), species:sp, lat:p.lat, lng:p.lng });
+  }
+}
+function pickSpecies(){
+  // rarer species are less likely
+  const weighted = [];
+  SPECIES.forEach(s => { for(let k=0;k<(4-s.rarity);k++) weighted.push(s); });
+  return weighted[Math.floor(Math.random()*weighted.length)];
+}
+
+// In sim mode, derive lat/lng from the local metre plane each frame.
+function applySimMovement(){
+  if (!state.sim.active) return;
+  const p = destPoint(52.0, 4.5,
+    (toDeg(Math.atan2(state.sim.x, state.sim.y))+360)%360,
+    Math.hypot(state.sim.x, state.sim.y));
+  state.player.lat = p.lat; state.player.lng = p.lng;
+}
+
+// nearest creature + its bearing/distance relative to player
+function nearest(){
+  let best=null, bd=Infinity;
+  for (const c of state.creatures){
+    const d = haversine(state.player.lat,state.player.lng,c.lat,c.lng);
+    if (d<bd){ bd=d; best=c; }
+  }
+  if (!best) return null;
+  return {
+    c: best,
+    dist: bd,
+    bearing: bearingTo(state.player.lat,state.player.lng,best.lat,best.lng)
+  };
+}
+
+// ================================================================
+// INPUT (arrows + Enter — Neural Band / cap-touch)
+// ================================================================
+document.addEventListener('keydown', (e) => {
+  const k = e.key;
+  // Overlay screens with focusable menus: let native focus move handle it
+  if (isMenuMode()) {
+    if (k==='ArrowUp'||k==='ArrowLeft'){ moveFocus(-1); e.preventDefault(); }
+    else if (k==='ArrowDown'||k==='ArrowRight'){ moveFocus(1); e.preventDefault(); }
+    else if (k==='Enter'){
+      const el=document.activeElement;
+      if (el && el.classList.contains('focusable')) el.click();
+      e.preventDefault();
+    }
+    return;
+  }
+  if (state.mode==='hunt'){
+    if (k==='ArrowUp'){ walk( CFG.walkSpeed); e.preventDefault(); }
+    else if (k==='ArrowDown'){ walk(-CFG.walkSpeed); e.preventDefault(); }
+    else if (k==='ArrowLeft'){ rotate(-CFG.rotSpeed); e.preventDefault(); }
+    else if (k==='ArrowRight'){ rotate( CFG.rotSpeed); e.preventDefault(); }
+    else if (k==='Enter'){ openPause(); e.preventDefault(); }
+  } else if (state.mode==='encounter'){
+    if (k==='ArrowLeft'){ state.reticle=Math.max(-1,state.reticle-0.12); rotate(-CFG.rotSpeed); e.preventDefault(); }
+    else if (k==='ArrowRight'){ state.reticle=Math.min(1,state.reticle+0.12); rotate(CFG.rotSpeed); e.preventDefault(); }
+    else if (k==='Enter'){ state.flick=true; e.preventDefault(); }
+  }
+});
+
+function walk(m){
+  if (state.sim.active){
+    // move along current heading in the local plane
+    state.sim.x += m*Math.sin(toRad(state.player.heading));
+    state.sim.y += m*Math.cos(toRad(state.player.heading));
+  }
+  // On-glass with real GPS, walking is physical — nothing to simulate.
+}
+function rotate(d){ if (!Sensors.orient) state.player.heading=(state.player.heading+d+360)%360; }
+
+// ================================================================
+// SCREENS / MENU NAV
+// ================================================================
+const screens = {
+  home:document.getElementById('s-home'), help:document.getElementById('s-help'),
+  dex:document.getElementById('s-dex'), pause:document.getElementById('s-pause'),
+  result:document.getElementById('s-result')
+};
+function isMenuMode(){
+  return ['home','help','dex','pause','result'].includes(state.mode);
+}
+function showScreen(name){
+  Object.values(screens).forEach(s=>s.classList.remove('active'));
+  if (screens[name]){
+    screens[name].classList.add('active');
+    const f=screens[name].querySelector('.focusable'); if(f) f.focus();
+  }
+}
+function moveFocus(dir){
+  const scr = screens[state.mode]; if(!scr) return;
+  const items=[...scr.querySelectorAll('.focusable')];
+  let i=items.indexOf(document.activeElement);
+  i = (i + dir + items.length) % items.length;
+  items[i].focus();
+}
+
+document.querySelectorAll('.focusable').forEach(btn=>{
+  btn.addEventListener('click', ()=>handleAction(btn.dataset.act));
+});
+
+function handleAction(act){
+  switch(act){
+    case 'hunt':   startHunt(); break;
+    case 'help':   state.mode='help'; showScreen('help'); break;
+    case 'dex':    renderDex(); state.mode='dex'; showScreen('dex'); break;
+    case 'home':   goHome(); break;
+    case 'resume': state.mode='hunt'; showScreen(null); break;
+    case 'pauseHome': goHome(); break;
+  }
+}
+function goHome(){ state.mode='home'; showScreen('home'); }
+function openPause(){ state.mode='pause'; showScreen('pause'); }
+
+async function startHunt(){
+  state.mode='hunt';
+  showScreen(null);
+  await Sensors.requestAll();
+  if (state.player.lat==null) Sensors._startSim();
+}
+
+// ================================================================
+// ENCOUNTER + CATCH
+// ================================================================
+function maybeStartEncounter(near){
+  if (!near) return;
+  const facing = Math.abs(angDelta(state.player.heading, near.bearing));
+  if (near.dist <= CFG.catchRangeM && facing <= CFG.facingDeg){
+    state.target = near.c;
+    state.reticle = 0; state.ring = 0; state.ringDir = 1; state.flick=false;
+    state.mode='encounter';
+  }
+}
+function resolveThrow(){
+  // aim quality: reticle near 0 (centered) is best
+  const aimQ = 1 - Math.min(1, Math.abs(state.reticle));
+  // ring quality: ring near 0.5 (sweet spot) is best
+  const ringQ = 1 - Math.min(1, Math.abs(state.ring-0.5)*2);
+  const rarityPenalty = 1 - (state.target.species.rarity-1)*0.18;
+  const chance = aimQ*0.55 + ringQ*0.45;
+  const success = (chance * rarityPenalty) > 0.45;
+  state.flick=false;
+  if (success){
+    addToDex(state.target.species);
+    state.creatures = state.creatures.filter(c=>c.id!==state.target.id);
+    showResult(true, state.target.species);
+  } else {
+    // 50% the signal scatters away (re-spawns farther), else stays
+    if (Math.random()<0.5){
+      const br=Math.random()*360, dist=CFG.spawnMaxM*0.8;
+      const p=destPoint(state.player.lat,state.player.lng,br,dist);
+      const c=state.creatures.find(x=>x.id===state.target.id);
+      if(c){ c.lat=p.lat; c.lng=p.lng; }
+    }
+    showResult(false, state.target.species);
+  }
+}
+function showResult(ok, sp){
+  state.mode='result';
+  document.getElementById('result-title').textContent = ok?'LOCKED!':'LOST IT';
+  document.getElementById('result-title').style.color = ok?sp.color:'#ff5b5b';
+  document.getElementById('result-body').innerHTML = ok
+    ? `<b style="color:${sp.color}">${sp.name}</b> added to your Field Log.`
+    : `The signal scattered. Track it down again.`;
+  showScreen('result');
+  // after the result, returning continues the hunt
+  screens.result.querySelector('.focusable').dataset.act='resume';
+}
+
+// ================================================================
+// PERSISTENCE (localStorage Field Log)
+// ================================================================
+function loadDex(){ try{ return JSON.parse(localStorage.getItem('ws_dex')||'{}'); }catch(e){ return {}; } }
+function addToDex(sp){
+  const d=loadDex(); d[sp.id]=(d[sp.id]||0)+1;
+  localStorage.setItem('ws_dex', JSON.stringify(d));
+}
+function renderDex(){
+  const d=loadDex(); const box=document.getElementById('dexlist');
+  const total=Object.values(d).reduce((a,b)=>a+b,0);
+  if(!total){ box.innerHTML='<span style="color:var(--dim)">No signals logged yet.</span>'; return; }
+  box.innerHTML = SPECIES.map(s=>{
+    const n=d[s.id]||0;
+    return `<div style="font-family:'Bebas Neue';font-size:30px;letter-spacing:2px;
+      color:${n?s.color:'var(--dim)'};margin:4px 0">
+      ${s.name} <span style="font-family:'Share Tech Mono';font-size:18px">×${n}</span></div>`;
+  }).join('') + `<div style="margin-top:10px;color:var(--dim);font-size:16px">${total} total</div>`;
+}
+
+// ================================================================
+// RENDER LOOP
+// ================================================================
+function draw(){
+  ctx.clearRect(0,0,600,600);
+  if (state.mode==='hunt'){ applySimMovement(); drawRadar(); }
+  else if (state.mode==='encounter'){ drawEncounter(); }
+  requestAnimationFrame(draw);
+}
+
+function drawRadar(){
+  const near = nearest();
+  maybeStartEncounter(near);
+
+  // radar rings
+  ctx.save();
+  ctx.translate(CX,CY);
+  for (let r=80;r<=240;r+=80){
+    ctx.beginPath(); ctx.arc(0,0,r,0,Math.PI*2);
+    ctx.strokeStyle='rgba(0,229,255,0.18)'; ctx.lineWidth=1.5; ctx.stroke();
+  }
+  // heading wedge (where you're looking = up)
+  ctx.beginPath(); ctx.moveTo(0,0);
+  ctx.arc(0,0,250,-Math.PI/2-toRad(CFG.facingDeg),-Math.PI/2+toRad(CFG.facingDeg));
+  ctx.closePath(); ctx.fillStyle='rgba(91,255,107,0.07)'; ctx.fill();
+
+  // creature blips (rotated so player's heading points up)
+  for (const c of state.creatures){
+    const d=haversine(state.player.lat,state.player.lng,c.lat,c.lng);
+    const b=bearingTo(state.player.lat,state.player.lng,c.lat,c.lng);
+    const rel=toRad(angDelta(state.player.heading,b)); // 0 = straight ahead
+    const rr=Math.min(240, 40+d*3);
+    const x=Math.sin(rel)*rr, y=-Math.cos(rel)*rr;
+    ctx.beginPath(); ctx.arc(x,y,7,0,Math.PI*2);
+    ctx.fillStyle=c.species.color; ctx.fill();
+    ctx.shadowColor=c.species.color; ctx.shadowBlur=14; ctx.fill(); ctx.shadowBlur=0;
+  }
+  ctx.restore();
+
+  // center marker (you)
+  ctx.beginPath(); ctx.moveTo(CX,CY-12); ctx.lineTo(CX-9,CY+8); ctx.lineTo(CX+9,CY+8);
+  ctx.closePath(); ctx.fillStyle='#fff'; ctx.fill();
+
+  // readout
+  ctx.font="22px 'Share Tech Mono'"; ctx.textAlign='center';
+  ctx.fillStyle='var(--cyan)';
+  if (near){
+    const facing=Math.abs(angDelta(state.player.heading,near.bearing));
+    ctx.fillStyle = facing<=CFG.facingDeg ? '#5BFF6B' : '#00E5FF';
+    ctx.fillText(`${near.c.species.name.toUpperCase()}  ·  ${Math.round(near.dist)} m`,300,520);
+    ctx.fillStyle='#4a6b72'; ctx.font="16px 'Share Tech Mono'";
+    ctx.fillText(facing<=CFG.facingDeg?'facing it — get closer':'turn to face the blip',300,548);
+  }
+  // hint
+  ctx.fillStyle='#4a6b72'; ctx.font="15px 'Share Tech Mono'";
+  ctx.fillText('◄► turn   ▲ walk   ⏎ menu', 300, 580);
+}
+
+function drawEncounter(){
+  // capture ring oscillates (sweet spot at 0.5)
+  state.ring += 0.018*state.ringDir;
+  if (state.ring>=1){ state.ring=1; state.ringDir=-1; }
+  if (state.ring<=0){ state.ring=0; state.ringDir=1; }
+  if (state.flick){ resolveThrow(); return; }
+
+  const sp=state.target.species;
+  const t=Date.now()/600;
+  const bob=Math.sin(t)*10;
+
+  // creature
+  drawCreature(CX, CY-20+bob, 70, sp);
+
+  // reticle (aim) — follows head turn; centered = best
+  const rx = CX + state.reticle*150;
+  ctx.beginPath(); ctx.arc(rx, CY-20, 26, 0, Math.PI*2);
+  ctx.strokeStyle='#fff'; ctx.lineWidth=2; ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(rx-34,CY-20); ctx.lineTo(rx-18,CY-20);
+  ctx.moveTo(rx+18,CY-20); ctx.lineTo(rx+34,CY-20); ctx.stroke();
+
+  // capture ring meter
+  const meterW=300, mx=CX-meterW/2, my=480;
+  ctx.fillStyle='rgba(255,255,255,0.12)'; ctx.fillRect(mx,my,meterW,16);
+  // sweet zone
+  ctx.fillStyle='rgba(91,255,107,0.35)'; ctx.fillRect(mx+meterW*0.4,my,meterW*0.2,16);
+  // marker
+  ctx.fillStyle=Math.abs(state.ring-0.5)<0.1?'#5BFF6B':'#FFC400';
+  ctx.fillRect(mx+meterW*state.ring-3, my-4, 6, 24);
+
+  ctx.font="30px 'Bebas Neue'"; ctx.textAlign='center'; ctx.fillStyle=sp.color;
+  ctx.fillText(sp.name.toUpperCase()+' SIGNAL', 300, 110);
+  ctx.font="16px 'Share Tech Mono'"; ctx.fillStyle='#4a6b72';
+  ctx.fillText('◄► aim on it · ⏎ / flick to lock', 300, 540);
+}
+
+function drawCreature(x,y,r,sp){
+  ctx.save(); ctx.translate(x,y);
+  ctx.shadowColor=sp.color; ctx.shadowBlur=24;
+  ctx.fillStyle=sp.color; ctx.strokeStyle=sp.color; ctx.lineWidth=4;
+  if (sp.shape==='orb'){
+    ctx.beginPath(); ctx.arc(0,0,r*0.7,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle='#000'; ctx.beginPath(); ctx.arc(-r*0.18,-r*0.1,7,0,7); ctx.arc(r*0.18,-r*0.1,7,0,7); ctx.fill();
+  } else if (sp.shape==='spike'){
+    ctx.beginPath();
+    for(let i=0;i<8;i++){ const a=i/8*Math.PI*2; const rr=i%2?r*0.4:r*0.8;
+      ctx[i?'lineTo':'moveTo'](Math.cos(a)*rr,Math.sin(a)*rr); }
+    ctx.closePath(); ctx.fill();
+  } else if (sp.shape==='shell'){
+    ctx.beginPath(); ctx.arc(0,0,r*0.7,Math.PI,0); ctx.lineTo(r*0.7,r*0.3);
+    ctx.lineTo(-r*0.7,r*0.3); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle='#000'; for(let i=1;i<3;i++){ ctx.beginPath();
+      ctx.arc(0,0,r*0.7*(i/3),Math.PI,0); ctx.stroke(); }
+  } else { // wisp
+    ctx.beginPath(); ctx.moveTo(0,-r*0.8);
+    ctx.bezierCurveTo(r*0.8,-r*0.4, r*0.6,r*0.6, 0,r*0.8);
+    ctx.bezierCurveTo(-r*0.6,r*0.6, -r*0.8,-r*0.4, 0,-r*0.8);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+// ================================================================
+// SENSOR STATUS CHIPS
+// ================================================================
+function updateSensorChips(){
+  const chip=(label,ok)=>`<div><span class="${ok?'ok':'no'}">●</span> ${label}</div>`;
+  document.getElementById('sensors').innerHTML =
+    chip('IMU', Sensors.orient) +
+    chip('MOTION', Sensors.motion) +
+    chip('GPS', Sensors.geo) +
+    (state.sim.active?'<div class="no">SIM MODE</div>':'');
+}
+
+// boot
+showScreen('home');
+updateSensorChips();
+requestAnimationFrame(draw);
+</script>
+</body>
+</html>
